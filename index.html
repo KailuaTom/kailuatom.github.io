@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Plant Water Log</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#134e4a" />
+  <style>
+    :root {
+      --bg: #0f172a; /* slate-900 */
+      --panel: #111827; /* gray-900 */
+      --muted: #94a3b8; /* slate-400 */
+      --text: #e5e7eb; /* gray-200 */
+      --accent: #10b981; /* emerald-500 */
+      --danger: #ef4444; /* red-500 */
+      --ok: #22c55e; /* green-500 */
+      --warn: #eab308; /* yellow-500 */
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, Apple Color Emoji, Segoe UI Emoji;
+      background: linear-gradient(180deg, #0b1220, #0f172a 30%, #0b1220 100%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex; align-items: center; justify-content: center;
+      padding: 24px;
+    }
+    .app {
+      width: 100%; max-width: 800px;
+      background: rgba(17,24,39, 0.8);
+      border: 1px solid rgba(255,255,255,0.06);
+      border-radius: 18px;
+      padding: 24px;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 10px 40px rgba(0,0,0,0.4);
+    }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+    h1 { font-size: 22px; margin: 0; display: flex; align-items: center; gap: 10px; }
+    h1 .leaf { font-size: 24px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    button, input, select {
+      background: #0b1220; color: var(--text); border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 12px; padding: 10px 12px; font-size: 14px;
+    }
+    button { cursor: pointer; }
+    button.primary { background: var(--accent); color: #07130f; border: none; font-weight: 700; }
+    button.ghost { background: transparent; }
+    .row { display: grid; grid-template-columns: 1.2fr 0.8fr 0.8fr auto; gap: 10px; align-items: center; }
+    .grid { display: grid; gap: 10px; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid rgba(255,255,255,0.12)}
+    .due { background: rgba(234,179,8,0.15); border-color: rgba(234,179,8,0.35); color: #fde68a; }
+    .ok { background: rgba(34,197,94,0.15); border-color: rgba(34,197,94,0.35); color: #bbf7d0; }
+    .overdue { background: rgba(239,68,68,0.15); border-color: rgba(239,68,68,0.35); color: #fecaca; }
+    .list { margin-top: 14px; }
+    .empty { opacity: 0.8; text-align: center; padding: 20px; border: 1px dashed rgba(255,255,255,0.12); border-radius: 12px; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .small { font-size: 12px; }
+    .sr { position: absolute; left: -9999px; }
+    footer { margin-top: 18px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    a { color: #7dd3fc; }
+    @media (max-width: 680px) {
+      .row { grid-template-columns: 1fr 1fr; grid-auto-rows: auto; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1><span class="leaf">🌿</span> Plant Water Log</h1>
+      <div class="actions">
+        <button id="addSample" class="ghost">Add sample plants</button>
+        <button id="installBtn" class="primary" style="display:none;">Install app</button>
+      </div>
+    </header>
+
+    <div class="grid">
+      <div class="row" role="group" aria-label="Add plant">
+        <input id="name" placeholder="Plant name e.g., 'Front ferns'">
+        <input id="freq" type="number" min="1" value="3" placeholder="Every N days">
+        <select id="unit">
+          <option value="day">days</option>
+          <option value="hour">hours</option>
+        </select>
+        <button id="add" class="primary">Add</button>
+      </div>
+      <div class="muted small">Tip: tap <b>Water now</b> after you water; the app logs the timestamp locally (no cloud account needed).</div>
+    </div>
+
+    <div class="list" id="list"></div>
+
+    <footer>
+      <div class="muted small">Works offline. Data stays on your device (localStorage).</div>
+      <div class="actions">
+        <button id="exportBtn" class="ghost">Export (.json)</button>
+        <button id="importBtn" class="ghost">Import</button>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    // --- Install prompt for PWA ---
+    let deferredPrompt;
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      const btn = document.getElementById('installBtn');
+      btn.style.display = 'inline-block';
+      btn.onclick = async () => {
+        if (deferredPrompt) {
+          deferredPrompt.prompt();
+          const { outcome } = await deferredPrompt.userChoice;
+          deferredPrompt = null;
+          btn.style.display = 'none';
+        }
+      };
+    });
+
+    // Register service worker for offline
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js');
+    }
+
+    // --- Data store ---
+    const storeKey = 'plant-water-log/v1';
+    const now = () => new Date().getTime();
+
+    function load() {
+      try {
+        return JSON.parse(localStorage.getItem(storeKey)) || [];
+      } catch {
+        return [];
+      }
+    }
+    function save(items) {
+      localStorage.setItem(storeKey, JSON.stringify(items));
+    }
+
+    function humanSince(ts) {
+      if (!ts) return 'never';
+      const d = Math.max(0, now() - ts);
+      const sec = Math.floor(d/1000);
+      const min = Math.floor(sec/60);
+      const hr = Math.floor(min/60);
+      const day = Math.floor(hr/24);
+      if (day > 0) return day + ' day' + (day>1?'s':'');
+      if (hr > 0) return hr + ' hour' + (hr>1?'s':'');
+      if (min > 0) return min + ' min';
+      return sec + ' s';
+    }
+
+    function nextDue(ts, freqMs) {
+      if (!ts) return 0;
+      return ts + freqMs;
+    }
+
+    function statusClass(it) {
+      const freqMs = (it.unit === 'hour' ? it.freq*3600e3 : it.freq*86400e3);
+      const dueAt = nextDue(it.last || 0, freqMs);
+      if (!it.last) return 'due';
+      const d = dueAt - now();
+      if (d < 0) return 'overdue';
+      if (d < freqMs * 0.25) return 'due';
+      return 'ok';
+    }
+
+    function statusLabel(it) {
+      const freqMs = (it.unit === 'hour' ? it.freq*3600e3 : it.freq*86400e3);
+      if (!it.last) return 'due now';
+      const dueAt = nextDue(it.last, freqMs);
+      const d = dueAt - now();
+      if (d < 0) return 'overdue';
+      const hours = Math.round(d/3600e3);
+      const days = Math.round(d/86400e3);
+      if (it.unit === 'hour') return hours + 'h left';
+      return days + 'd left';
+    }
+
+    function render() {
+      const list = document.getElementById('list');
+      const items = load();
+      if (items.length === 0) {
+        list.innerHTML = `<div class="empty">No plants yet. Add one above — e.g. "Front ferns, every 2 days".</div>`;
+        return;
+      }
+      list.innerHTML = '';
+      items.forEach((it, idx) => {
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.innerHTML = `
+          <div>
+            <div><b>${it.name}</b></div>
+            <div class="muted small">Last watered: ${humanSince(it.last)} ago</div>
+          </div>
+          <div>
+            <input class="inline-freq" type="number" min="1" value="${it.freq}" aria-label="Frequency for ${it.name}">
+          </div>
+          <div>
+            <select class="inline-unit" aria-label="Unit for ${it.name}">
+              <option value="day" ${it.unit==='day'?'selected':''}>days</option>
+              <option value="hour" ${it.unit==='hour'?'selected':''}>hours</option>
+            </select>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center; justify-content:flex-end;">
+            <span class="badge ${statusClass(it)}">${statusLabel(it)}</span>
+            <button class="ghost water">Water now</button>
+            <button class="ghost ics">Calendar</button>
+            <button class="ghost del" aria-label="Delete ${it.name}">✕</button>
+          </div>
+        `;
+        // Handlers
+        row.querySelector('.water').onclick = () => {
+          const items = load();
+          items[idx].last = now();
+          save(items); render();
+          notify(`Watered "${it.name}"`, 'Logged just now.');
+        };
+        row.querySelector('.del').onclick = () => {
+          const items = load();
+          items.splice(idx,1); save(items); render();
+        };
+        row.querySelector('.inline-freq').onchange = (e) => {
+          const items = load(); items[idx].freq = Math.max(1, parseInt(e.target.value||1)); save(items); render();
+        };
+        row.querySelector('.inline-unit').onchange = (e) => {
+          const items = load(); items[idx].unit = e.target.value; save(items); render();
+        };
+        row.querySelector('.ics').onclick = () => {
+          downloadICS(it);
+        };
+        list.appendChild(row);
+      });
+    }
+
+    function addPlant(name, freq, unit) {
+      const items = load();
+      items.push({ name, freq, unit, last: 0 });
+      save(items); render();
+    }
+
+    document.getElementById('add').onclick = () => {
+      const name = document.getElementById('name').value.trim();
+      const freq = parseInt(document.getElementById('freq').value || '1');
+      const unit = document.getElementById('unit').value;
+      if (!name) { alert('Name required'); return; }
+      addPlant(name, Math.max(1,freq), unit);
+      document.getElementById('name').value = '';
+    };
+
+    document.getElementById('addSample').onclick = () => {
+      if (load().length) return;
+      addPlant('Front ferns', 2, 'day');
+      addPlant('Orchid shelf', 3, 'day');
+      addPlant('Cacti row', 10, 'day');
+    };
+
+    // Export/Import
+    document.getElementById('exportBtn').onclick = () => {
+      const blob = new Blob([JSON.stringify(load(), null, 2)], {type: 'application/json'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'plant-water-log.json';
+      a.click();
+    };
+    document.getElementById('importBtn').onclick = () => {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = 'application/json';
+      inp.onchange = async () => {
+        const file = inp.files[0]; if (!file) return;
+        const text = await file.text();
+        try {
+          const data = JSON.parse(text);
+          if (Array.isArray(data)) { save(data); render(); }
+          else alert('Invalid file');
+        } catch { alert('Invalid JSON'); }
+      };
+      inp.click();
+    };
+
+    // Notifications (foreground only)
+    async function notify(title, body) {
+      try {
+        if (!('Notification' in window)) return;
+        if (Notification.permission === 'granted') {
+          new Notification(title, { body, icon: '/icons/icon-192.png' });
+        } else if (Notification.permission !== 'denied') {
+          const perm = await Notification.requestPermission();
+          if (perm === 'granted') new Notification(title, { body, icon: '/icons/icon-192.png' });
+        }
+      } catch {}
+    }
+
+    // Generate .ics for next due date (adds one event)
+    function downloadICS(it) {
+      const freqMs = (it.unit === 'hour' ? it.freq*3600e3 : it.freq*86400e3);
+      const base = it.last ? (it.last + freqMs) : (now());
+      const start = new Date(base);
+      const end = new Date(base + 30*60*1000); // 30 min
+      function fmt(dt) {
+        const pad = n => String(n).padStart(2,'0');
+        return dt.getUTCFullYear()
+          + pad(dt.getUTCMonth()+1)
+          + pad(dt.getUTCDate()) + 'T'
+          + pad(dt.getUTCHours())
+          + pad(dt.getUTCMinutes())
+          + pad(dt.getUTCSeconds()) + 'Z';
+      }
+      const uid = 'plant-water-log-' + Math.random().toString(36).slice(2) + '@local';
+      const ics = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//Plant Water Log//EN',
+        'BEGIN:VEVENT',
+        'UID:' + uid,
+        'DTSTAMP:' + fmt(new Date()),
+        'DTSTART:' + fmt(start),
+        'DTEND:' + fmt(end),
+        'SUMMARY:' + ('Water: ' + it.name),
+        'DESCRIPTION:' + ('Reminder generated by Plant Water Log'),
+        'END:VEVENT',
+        'END:VCALENDAR'
+      ].join('\r\n');
+      const blob = new Blob([ics], {type:'text/calendar'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = (it.name.replace(/\s+/g,'_') + '.ics');
+      a.click();
+    }
+
+    // Initial render loop (and live status refresh each minute)
+    render();
+    setInterval(render, 60*1000);
+  </script>
+</body>
+</html>
